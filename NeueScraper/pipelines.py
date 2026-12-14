@@ -38,6 +38,9 @@ import base64, binascii
 filenamechars=re.compile("[^-a-zA-Z0-9]")
 filenameparts=re.compile(r'/(?P<stamm>(?P<signatur>[^_]+_[^_]+_[^_]+)[^\.]+)\.(?P<endung>\w+)')
 logger = logging.getLogger(__name__)
+# pdfminer protokolliert auf DEBUG jeden gelesenen Token (mehrere tausend Zeilen pro PDF-Seite).
+# Scrapy laeuft standardmaessig auf DEBUG, daher hier auf WARNING begrenzen.
+logging.getLogger('pdfminer').setLevel(logging.WARNING)
 
 from urllib.parse import urlparse
 
@@ -654,6 +657,23 @@ class PipelineHelper:
 	dit=re.compile(r"\b(?:"+"|".join(WOERTER["it"])+r")\b")
 
 	REGS={'de': der, 'fr': dfr, 'it': dit}
+
+	# Unlesbare PDF-Textebene erkennen: Fehlt den eingebetteten Schriften die Zeichenzuordnung
+	# (z.B. GE_Gerichte 2003-2008, BVGE 2007/2008), liefert pdfminer statt Buchstaben Platzhalter
+	# der Form "(cid:12)". Als unlesbar gilt eine Seite mit mindestens PDF_CID_MIN Platzhaltern,
+	# wenn es mehr Platzhalter als echte Woerter gibt. Einzelne Platzhalter (Symbolschrift fuer
+	# Aufzaehlungszeichen) und Scans ohne Textebene loesen nicht aus.
+	rePdfCid=re.compile(r"\(cid:\d+\)")
+	rePdfWort=re.compile(r"[A-Za-zÀ-ÿ]{3,}")
+	PDF_CID_MIN=50
+
+	@classmethod
+	def pdf_text_unlesbar(self, text):
+		"""Prueft den mit pdfminer gelesenen Text einer PDF-Seite.
+		Rueckgabe: (unlesbar, Anzahl Platzhalter, Anzahl echte Woerter)."""
+		cid=len(self.rePdfCid.findall(text))
+		woerter=len(self.rePdfWort.findall(self.rePdfCid.sub(" ",text)))
+		return (cid>=self.PDF_CID_MIN and cid>woerter), cid, woerter
 	
 	reDOCTYPE=re.compile(r"<!DOCTYPE ")
 	reHTML=re.compile("<html",re.IGNORECASE)
@@ -1379,6 +1399,33 @@ class MyFilesPipeline(FilesPipeline):
 			)
 			raise FileException('not_a_pdf')
 
+		# Textebene der ersten Seite pruefen (alle Spider). Ist sie unlesbar (siehe
+		# PipelineHelper.pdf_text_unlesbar) und wurde zum Entscheid bereits ein HTML
+		# geschrieben, wird das PDF wie oben als Fehlschlag gewertet: item['PDFFiles']
+		# bleibt leer und der Entscheid wird nur mit dem HTML weiterverarbeitet.
+		# Ohne HTML bleibt das PDF erhalten (sonst ginge der Entscheid verloren); es gibt
+		# dann nur eine Warnung. Fehler von pdfminer duerfen den Download nicht kippen.
+		erste_seite = None
+		if path[-4:] == '.pdf':
+			try:
+				from pdfminer.high_level import extract_text
+				erste_seite = extract_text(BytesIO(response.body), maxpages=1) or ''
+			except Exception as e:
+				logger.warning(f"{path}: Textebene konnte nicht geprüft werden: {e}")
+			if erste_seite is not None:
+				unlesbar, cid, woerter = PipelineHelper.pdf_text_unlesbar(erste_seite)
+				if unlesbar:
+					if 'HTMLFiles' in item and item['HTMLFiles']:
+						logger.warning(
+							f"{path}: PDF-Text unlesbar ({cid} Platzhalter, {woerter} Wörter auf Seite 1). "
+							f"HTML vorhanden, PDF wird verworfen."
+						)
+						raise FileException('pdf_text_unlesbar')
+					logger.warning(
+						f"{path}: PDF-Text unlesbar ({cid} Platzhalter, {woerter} Wörter auf Seite 1). "
+						f"Kein HTML vorhanden, PDF wird trotzdem gespeichert."
+					)
+
 		# CH_UNIBE (historische BGE): Urteilsdatum aus der ersten PDF-Seite
 		# nachziehen, wenn der Spider das Flag gesetzt hat. Das PDF liegt hier
 		# bereits vor (kein Zweitabruf). forceID = Fundstelle -> der oben
@@ -1390,7 +1437,7 @@ class MyFilesPipeline(FilesPipeline):
 			try:
 				from NeueScraper.spiders.CH_UNIBE import datum_aus_text
 				from pdfminer.high_level import extract_text
-				text = extract_text(BytesIO(response.body), maxpages=1) or ''
+				text = erste_seite if erste_seite is not None else (extract_text(BytesIO(response.body), maxpages=1) or '')
 				mband = re.match(r'BGE (\d+)', item.get('Num', ''))
 				if mband:
 					item['EDatum'] = datum_aus_text(
