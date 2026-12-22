@@ -5,5 +5,7 @@ cryptography>=41,<42        # kompatibel zu Paramiko 2.x
 pycryptodomex>=3.20,<4
 pdfminer.six>=20221105    # CH_UNIBE: Urteilsdatum aus der PDF-Textebene (rein Python)
 pypdf>=4.0                # CH_MKG: Sammel-PDF (Band 14) seitengenau zerlegen
+brotli>=1.2.0             # CH_BGE: alt.entscheidsuche.ch-Proxy antwortet mit Content-Encoding br
+zstandard                 # Browser-Profile bieten zstd an; ohne das Paket entpackt Scrapy zstd-Antworten nicht
 
 
