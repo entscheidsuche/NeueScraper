@@ -83,11 +83,16 @@ class CH_BGE(BasisSpider):
 	AUFSETZJAHR = 1954
 
 
-	# Direkt search.bger.ch (kein bge_helper-Proxy mehr)
-	HOST="https://search.bger.ch"
-	INITIAL_URL='/ext/eurospider/live/de/php/clir/http/index_atf.php?lang=de'
-	SUCH_URL='/ext/eurospider/live/de/php/clir/http/index_atf.php?year={band}&volume={volume}&lang=de&zoom=&system=clir'
-	EGMR_URL='/ext/eurospider/live/de/php/clir/http/index_cedh.php?lang=de'
+	# Abruf über relevancy.bger.ch (nur HTTP, kein Imperva). search.bger.ch
+	# beantwortet seit Dez. 2026 jede neue Sitzung mit einem Imperva-CAPTCHA.
+	# Veröffentlicht (HTMLUrls im JSON, Querverweise im gespeicherten HTML) wird
+	# weiterhin die search.bger.ch-URL: PUBLIC_BASIS, siehe _public_url/_public_links.
+	HOST="http://relevancy.bger.ch"
+	PFAD='/php/clir/http/'
+	PUBLIC_BASIS='https://search.bger.ch/ext/eurospider/live/de/php/clir/http/'
+	INITIAL_URL=PFAD+'index_atf.php?lang=de'
+	SUCH_URL=PFAD+'index_atf.php?year={band}&volume={volume}&lang=de&zoom=&system=clir'
+	EGMR_URL=PFAD+'index_cedh.php?lang=de'
 	
 	SPRACHEN={"de": "D","fr": "F","it": "I"}
 	
@@ -459,10 +464,13 @@ class CH_BGE(BasisSpider):
 			},
 		)
 
-	def _build_all_lane_initials(self, ab=None):
+	def _build_all_lane_initials(self, ab=None, bis=None):
 		"""Sammelt alle (Jahr, Band)-Gruppen plus EGMR und verteilt sie
-		round-robin auf LANE_COUNT Lanes. Erzeugt einen Initial-Request je Lane."""
-		bis = datetime.date.today().year
+		round-robin auf LANE_COUNT Lanes. Erzeugt einen Initial-Request je Lane.
+		ab/bis (Jahreszahlen) begrenzen nur die BGE-Bände; die EGMR-Liste wird
+		immer vollständig geholt."""
+		aktuell = datetime.date.today().year
+		bis = min(int(bis), aktuell) if bis else aktuell
 		von = self.AUFSETZJAHR if ab is None else int(ab)
 		all_groups = []
 		for jahr in range(von, bis + 1):
@@ -595,8 +603,21 @@ class CH_BGE(BasisSpider):
 		if retry is not None:
 			self.crawler.engine.crawl(retry)
 
+	def _public_url(self, url):
+		"""Abruf-URL (relevancy.bger.ch) → veröffentlichte URL (search.bger.ch)."""
+		basis = self.HOST + self.PFAD
+		if url and url.startswith(basis):
+			return self.PUBLIC_BASIS + url[len(basis):]
+		return url
+
+	def _public_links(self, html):
+		"""Relative Querverweise im Entscheidtext (href="/php/clir/http/…") auf
+		die search.bger.ch-URL umschreiben, damit sie im gespeicherten HTML
+		funktionieren und dem bisherigen Stand entsprechen."""
+		return html.replace('href="' + self.PFAD, 'href="' + self.PUBLIC_BASIS)
+
 	def initial_request(self):
-		return self._build_all_lane_initials(self.ab)
+		return self._build_all_lane_initials(self.ab, self.bis)
 
 	def parse_cookie(self, response):
 		"""Initial-Response einer Lane: Cookies sind nun im jar_id gesetzt.
@@ -662,10 +683,12 @@ class CH_BGE(BasisSpider):
 	def request_generator(self, ab):
 		return self.initial_request()
 
-	def __init__(self, ab=None, neu=None):
+	# ab und bis nur in Jahreszahlen
+	def __init__(self, ab=None, neu=None, bis=None):
 		super().__init__()
 		self.neu=neu
 		self.ab=ab
+		self.bis=bis
 		# Manueller Cookie-Store pro Linie (name->value). Wird von der
 		# CH_BGE_ProxyMiddleware aus Set-Cookie gefüllt und als Cookie-Header
 		# wieder mitgeschickt, weil Scrapys CookiesMiddleware die .bger.ch-
@@ -741,13 +764,13 @@ class CH_BGE(BasisSpider):
 				item['Num']="BGE "+entscheid.xpath("./a/text()").get()
 				raw_href = entscheid.xpath("./a/@href").get()
 				abs_url = response.urljoin(raw_href)
-				item['HTMLUrls']=[abs_url]
+				item['HTMLUrls']=[self._public_url(abs_url)]
 				url = abs_url
 
 				request = scrapy.Request(url=url, callback=self.parse_document, errback=self.errback_httpbin, headers=browser_headers, meta=_sub_meta({'item': item, 'Jahr': jahr}))
 
 				subrequestliste=[]
-				basisurl=item['HTMLUrls'][0]
+				basisurl=abs_url
 				for sprache in self.SPRACHEN:
 					url=basisurl.replace("%3Ade&lang=de","%3A"+sprache+"%3Aregeste&lang=de")
 					subrequestliste.append(scrapy.Request(url=url, callback=self.parse_regeste, errback=self.errback_httpbin, headers=browser_headers, meta=_sub_meta({'item': item, 'Jahr': jahr, 'Sprache': sprache})))
@@ -809,13 +832,13 @@ class CH_BGE(BasisSpider):
 				item["EDatum"]=PH.NC(self.norm_datum(datumstring),error="Kein parsbares Entscheiddatum '"+datumstring+"' in "+text)
 				raw_href = PH.NC(entscheid.xpath("./td[2]/a/@href").get(),error="Keine HTML URL in "+text)
 				abs_url = response.urljoin(raw_href) if raw_href else raw_href
-				item['HTMLUrls']=[abs_url]
+				item['HTMLUrls']=[self._public_url(abs_url)]
 				url = abs_url
 
 				request = scrapy.Request(url=url, callback=self.parse_EGMR_document, errback=self.errback_httpbin, headers=browser_headers, meta=_sub_meta({'item': item}))
 
 				subrequestliste=[]
-				basisurl=item['HTMLUrls'][0]
+				basisurl=abs_url
 				logger.debug("basisurl: "+str(basisurl))
 				for sprache in self.SPRACHEN:
 					url=basisurl.replace(":de&lang=de",":"+sprache+":regeste&lang=de")
@@ -986,7 +1009,7 @@ class CH_BGE(BasisSpider):
 		if html == []:
 			logger.warning("Content nicht erkannt in "+antwort[:20000])
 		else:
-			PH.write_html(html.get(), item, self)
+			PH.write_html(self._public_links(html.get()), item, self)
 
 		yield(item)
 
@@ -1007,7 +1030,7 @@ class CH_BGE(BasisSpider):
 		if html == []:
 			logger.warning("Content nicht erkannt in "+antwort[:20000])
 		else:
-			PH.write_html(html.get(), item, self)
+			PH.write_html(self._public_links(html.get()), item, self)
 
 		yield(item)
 
