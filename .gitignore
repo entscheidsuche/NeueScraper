@@ -15,3 +15,10 @@ NeueScraper/spiders/test.py
 NeueScraper/spiders/SH_OG.py.alt
 NeueScraper/spiders/SH_OG.py.alt2
 NeueScraper/spiders/SH_OG.py.try
+Server side php/scraping_proxy/error_log
+.schreibtest
+Server side php/scraping_proxy/log/log.txt
+Server side php/scraping_proxy/log/log_alt.txt
+
+# Secrets - NIE einchecken (liegt auf dem Server ausserhalb des Repos; nur zur Sicherheit)
+generate_status_secret.php
