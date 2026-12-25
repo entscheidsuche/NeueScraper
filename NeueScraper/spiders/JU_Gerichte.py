@@ -40,9 +40,7 @@ class JU_Gerichte(TribunaSpider):
 	DECRYPT_END = "|1|2|3|4|1|5|6|2|7|8|7|9|7|10|7|11|"
 	COOKIE = False
 	COOKIE_HEADERS = { 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'en', 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:79.0) Gecko/20100101 Firefox/79.0', 'Accept-Encoding': 'gzip, deflate'}
-	zyte_smartproxy_enabled = True
-	zyte_smartproxy_apikey = 'a88daef01f664ec3b39f5fd43fdcd685'
-
+	
 	reNum=re.compile('[A-Z0-9]{1,3}\s(19|20)\d\d\s\d+')
 
 	def request_generator(self, ab=None):
