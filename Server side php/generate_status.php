@@ -41,13 +41,19 @@ const HTTP_TIMEOUT      = 30;
 const ZYTE_PAGE_SIZE    = 100;
 const ZYTE_API_BASE     = 'https://app.zyte.com/api';
 
-// Zyte/Scrapy-Cloud Storage-API-Key (https://app.zyte.com/account/apikey).
-// Per ENV überschreibbar (ZYTE_API_KEY), sonst gilt der hartkodierte Wert.
-const ZYTE_API_KEY_DEFAULT    = 'e198f1ba2fc346678c31a06d61acd908';
-const ZYTE_PROJECT_ID_DEFAULT = '446973';
+// Zyte-Projekt (kein Geheimnis).
+$ZYTE_PROJECT_ID = '446973';
 
-$ZYTE_API_KEY    = getenv('ZYTE_API_KEY')    ?: ZYTE_API_KEY_DEFAULT;
-$ZYTE_PROJECT_ID = getenv('ZYTE_PROJECT_ID') ?: ZYTE_PROJECT_ID_DEFAULT;
+// Scrapy-Cloud-API-Key (https://app.zyte.com/account/apikey): steht NICHT im Code und
+// NICHT im Repo, sondern auf dem Server in public_html/secrets (ausserhalb des
+// Webroots "entscheide"). Vorlage: generate_status_secret.example.php. Erwarteter Inhalt:
+//   <?php $ZYTE_API_KEY = '...';
+// Einzige Quelle des Keys - keine Umgebungsvariable, kein Default.
+$SECRET_FILE  = '/home/entsche1/public_html/secrets/generate_status_secret.php';
+$ZYTE_API_KEY = '';
+if (is_file($SECRET_FILE)) {
+    include $SECRET_FILE;
+}
 
 $BASE_DIR      = __DIR__;
 $JOBS_DIR      = $BASE_DIR . '/docs/Jobs';
@@ -622,8 +628,8 @@ function konsolidiere_status(string $status_dir, string $status_file, array $whi
 // Hauptablauf
 // =============================================================================
 
-if ($ZYTE_API_KEY === '') {
-    fehler(500, 'ZYTE_API_KEY fehlt', 1);
+if (!is_string($ZYTE_API_KEY) || $ZYTE_API_KEY === '') {
+    fehler(500, "ZYTE_API_KEY fehlt: $SECRET_FILE nicht vorhanden oder ohne \$ZYTE_API_KEY", 1);
 }
 if (!is_file($FACETTEN_FILE)) {
     fehler(500, "Facetten-Datei fehlt: $FACETTEN_FILE", 1);
