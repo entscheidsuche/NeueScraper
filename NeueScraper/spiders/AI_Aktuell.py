@@ -6,6 +6,7 @@ import logging
 import json
 from scrapy.http.cookies import CookieJar
 import datetime
+from urllib.parse import urlsplit
 from NeueScraper.spiders.basis import BasisSpider
 from NeueScraper.pipelines import PipelineHelper as PH
 
@@ -15,6 +16,9 @@ class AI_Aktuell(BasisSpider):
 	name = 'AI_Aktuell'
 
 	URL='https://www.ai.ch/gerichte/rechtsprechung'
+	# Seit dem Umbau von www.ai.ch (November 2026) liegen die Dateien im dahinterliegenden Plone,
+	# die Website selbst zeigt unter dem Link nur noch eine Ansichtsseite.
+	DATEI_HOST='https://ai-api.webcloud7.ch'
 
 	def request_generator(self):
 		request = scrapy.Request(url=self.URL, callback=self.parse_trefferliste, errback=self.errback_httpbin)
@@ -37,6 +41,10 @@ class AI_Aktuell(BasisSpider):
 		bezirksgericht=response.xpath("//table[@summary='Bezirksgericht']/tbody/tr[td/a]")
 		
 		logger.info("Gefunden: Kantonsgericht {} Entscheide und Bezirksgericht {} Entscheide".format(len(kantonsgericht),len(bezirksgericht)))
+		if len(kantonsgericht)+len(bezirksgericht)==0:
+			# Eine leere Liste gibt es hier nicht: dann hat sich der Seitenaufbau geaendert.
+			self.fehler+=1
+			logger.error("Keine Entscheide auf "+response.url+" gefunden (Seitenaufbau geaendert?)")
 		
 		items=self.parse_item(kantonsgericht,"Kantonsgericht")
 		items=items+self.parse_item(bezirksgericht,"Bezirksgericht")
@@ -51,8 +59,9 @@ class AI_Aktuell(BasisSpider):
 			item={}
 			logger.info("Verarbeite nun: "+entscheid.get())
 			pdfurl=entscheid.xpath("./td/a/@href").get()
-			# Hier erfolgt ein Redirect, den bei PDFs Scrapy nicht automatisch nachverfolgt.
-			item['PDFUrls']=[pdfurl+"/@@download/file/"+pdfurl.split("/")[-1]]
+			# Der Link ist relativ und traegt einen Parameter (?_t=...). Die Datei selbst liefert Plone
+			# unter <Pfad>/@@download/file, auch wenn der Pfad nicht auf .pdf endet.
+			item['PDFUrls']=[self.DATEI_HOST+urlsplit(pdfurl).path+"/@@download/file"]
 			item['VGericht']=gericht
 			item['Num']=entscheid.xpath("./td/a/descendant-or-self::*/text()").get()
 			item['Titel']=entscheid.xpath("./td[2]/text()").get()
