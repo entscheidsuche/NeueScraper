@@ -36,6 +36,16 @@ class TribunaSpider(BasisSpider):
 	COOKIE=False
 	VKAMMER=True
 	HOLE_AUCH_HTML = False
+
+	# Tribuna-Versionen: Die Gerichte setzen unterschiedliche Staende ein. Sie unterscheiden sich
+	# im Suchaufruf (LoadTableService.search): aeltere Staende erwarten 46 Parameter, neuere 47
+	# (ein zusaetzlicher, leerer String nach den 20 Suchfeldern). Massgeblich bleibt die Vorlage
+	# des jeweiligen Spiders. Lehnt der Server sie als unpassend ab, stellt der Lauf selbst auf
+	# die andere Variante um (siehe gwt_ausnahme). tribuna_parameter: None = Vorlage unveraendert.
+	tribuna_parameter = None
+	tribuna_umgestellt = False
+	GWT_STRING = 'java.lang.String/2004016611'
+	GWT_LISTE = 'java.util.ArrayList/4159755760'
 	
 	#name = 'Tribuna, virtuell'
 	
@@ -43,12 +53,103 @@ class TribunaSpider(BasisSpider):
 		logger.info("Hole Treffer Nr. "+str(self.page_nr))
 		millis=str(int(time.time()*1000))
 		if self.ab is None:
-			body = self.RESULT_QUERY_TPL.format(page_nr=self.page_nr, millis=millis)
+			body = self.suchvorlage(self.RESULT_QUERY_TPL).format(page_nr=self.page_nr, millis=millis)
 		else:
-			body = self.RESULT_QUERY_TPL_AB.format(page_nr=self.page_nr, millis=millis, datum=self.ab)
+			body = self.suchvorlage(self.RESULT_QUERY_TPL_AB).format(page_nr=self.page_nr, millis=millis, datum=self.ab)
 		self.page_nr=self.page_nr+1
 		return body	
 	
+	def suchvorlage(self, vorlage):
+		# Liefert die Vorlage des Spiders, ggf. auf die im Lauf erkannte Tribuna-Variante umgebaut.
+		if self.tribuna_parameter is None:
+			return vorlage
+		variante = self.gwt_search_variante(vorlage, self.tribuna_parameter)
+		if variante is None:
+			logger.error("Suchvorlage laesst sich nicht auf "+str(self.tribuna_parameter)+" Parameter umbauen, verwende sie unveraendert.")
+			return vorlage
+		return variante
+
+	@staticmethod
+	def gwt_zerlege(vorlage):
+		# Zerlegt eine GWT-RPC-Suchanfrage "7|0|<n>|<n Strings>|1|2|3|4|<k>|<k Typen>|<Werte>".
+		# Liefert (kopf, strings, typen, werte) oder None, wenn es kein search-Aufruf in diesem Aufbau ist.
+		# Platzhalter wie {page_nr} oder {datum} sind gewoehnliche Token und bleiben unberuehrt.
+		t = vorlage.split('|')
+		try:
+			n = int(t[2])
+			strings = t[3:3+n]
+			rest = t[3+n:]
+			if rest[:4] != ['1', '2', '3', '4'] or strings[3] != 'search':
+				return None
+			k = int(rest[4])
+			return t[:2], strings, rest[5:5+k], rest[5+k:]
+		except (ValueError, IndexError):
+			return None
+
+	@classmethod
+	def gwt_search_variante(cls, vorlage, ziel):
+		# Baut eine Suchanfrage auf 'ziel' Parameter um: 46 -> 47 haengt nach den String-Suchfeldern
+		# (unmittelbar vor den drei int-Parametern) einen leeren String an, 47 -> 46 nimmt ihn wieder
+		# heraus. Die Stringtabelle bleibt gleich. Liefert None, wenn der Umbau nicht sicher moeglich ist.
+		z = cls.gwt_zerlege(vorlage)
+		if z is None:
+			return None
+		kopf, strings, typen, werte = z
+		if len(typen) == ziel:
+			return vorlage
+		try:
+			i_string = str(strings.index(cls.GWT_STRING)+1)
+			i_liste = str(strings.index(cls.GWT_LISTE)+1)
+			i_int = str(strings.index('I')+1)
+			i_leer = str(strings.index('')+1)
+			erster_int = typen.index(i_int)
+			# Position des ersten int-Werts: die Werte der Parameter davor ueberspringen.
+			# Eine ArrayList steht als <Typ>|<Anzahl>|(<Elementtyp>|<Wert>)*, null als 0.
+			c = 0
+			for typ in typen[:erster_int]:
+				if typ == i_liste and werte[c] != '0':
+					if werte[c] != i_liste:
+						return None
+					c += 2+2*int(werte[c+1])
+				else:
+					c += 1
+		except (ValueError, IndexError):
+			return None
+		typen = list(typen)
+		werte = list(werte)
+		if len(typen) == 46 and ziel == 47:
+			typen.insert(erster_int, i_string)
+			werte.insert(c, i_leer)
+		elif len(typen) == 47 and ziel == 46:
+			if typen[erster_int-1] != i_string or werte[c-1] != i_leer:
+				return None
+			del typen[erster_int-1]
+			del werte[c-1]
+		else:
+			return None
+		return '|'.join(kopf+[str(len(strings))]+strings+['1', '2', '3', '4', str(len(typen))]+typen+werte)
+
+	def gwt_ausnahme(self, response):
+		# Der Server hat statt //OK eine GWT-Ausnahme (//EX) geliefert. Frueher wurde das als
+		# "0 Treffer" gewertet, der Lauf blieb ohne Fehlermeldung leer.
+		text = response.text
+		if 'IncompatibleRemoteServiceException' in text and not self.tribuna_umgestellt:
+			z = self.gwt_zerlege(response.request.body.decode('utf-8'))
+			jetzt = len(z[2]) if z else None
+			andere = {46: 47, 47: 46}.get(jetzt)
+			vorlage = self.RESULT_QUERY_TPL if self.ab is None else self.RESULT_QUERY_TPL_AB
+			if andere and self.gwt_search_variante(vorlage, andere):
+				self.tribuna_umgestellt = True
+				self.tribuna_parameter = andere
+				self.page_nr = self.page_nr-1
+				body = self.get_next_request()
+				logger.warning("Tribuna-Version: Der Server lehnt den Suchaufruf mit "+str(jetzt)+" Parametern ab. Wiederhole mit "+str(andere)+" Parametern. Die Vorlagen RESULT_QUERY_TPL und RESULT_QUERY_TPL_AB von "+type(self).__name__+" sollten auf "+str(andere)+" Parameter umgestellt werden.")
+				yield response.request.replace(body=body, dont_filter=True)
+				return
+		# Nicht behebbar: als gescheiterten Request zaehlen (Scrapelog fehlerfrei=False, keine Loeschungen).
+		self.fehler += 1
+		logger.error("Tribuna-Server meldet eine Ausnahme statt eines Ergebnisses"+(" (auch nach Wechsel der Parameterzahl)" if self.tribuna_umgestellt else "")+": "+text[:1500])
+
 	def request_generator(self):
 		logger.info("request_generator: Self ist vom Typ: "+str(type(self)))			
 		""" Generates scrapy frist request
@@ -90,6 +191,10 @@ class TribunaSpider(BasisSpider):
 		"""
 		logger.info("Anfrage war: "+response.request.body.decode('utf-8'))
 		logger.info("Rohergebnis: "+response.text)
+		if response.status == 200 and response.text.startswith('//EX'):
+			for ergebnis in self.gwt_ausnahme(response):
+				yield ergebnis
+			return
 		if response.status == 200 and len(response.body) > self.MINIMUM_PAGE_LEN:
 			# construct and download document links
 
