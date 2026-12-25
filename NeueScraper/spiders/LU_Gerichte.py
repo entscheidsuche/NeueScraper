@@ -234,6 +234,23 @@ class LU_Gerichte(BasisSpider):
 				meta=self._carry_meta(response, {'Seite': seite + 1, 'Trefferzahl': trefferzahl}),
 			)
 
+	# Aufbau der Detailseite:
+	#   seit Dezember 2026: <section id="..._secJurisdictionPrintArea"> mit einer Definitionsliste
+	#                       <dl id="..._dlJurisdiction"> aus <dt>Gericht:</dt><dd>Kantonsgericht</dd> ...
+	#   davor:              <div id="JurisdictionPrintArea"> mit einer Tabelle aus
+	#                       <th>Instanz:</th><td>Kantonsgericht</td> ...
+	# Beide Formen werden gelesen.
+	def _feld(self, bereich, *bezeichnungen):
+		# Wert zu einer der Bezeichnungen (neu dt/dd, alt th/td); None, wenn keine vorkommt.
+		for bezeichnung in bezeichnungen:
+			knoten = bereich.xpath(
+				".//dt[normalize-space(.)=$b]/following-sibling::dd[1] | .//th[normalize-space(.)=$b]/following-sibling::td[1]",
+				b=bezeichnung,
+			)
+			if knoten:
+				return knoten[0].xpath("normalize-space(.)").get()
+		return None
+
 	def parse_document(self, response):
 		idx = response.meta['ts_idx']
 		logger.info(f"parse_document[TS{idx}] status={response.status}")
@@ -241,31 +258,43 @@ class LU_Gerichte(BasisSpider):
 		logger.debug("parse_document Rohergebnis: " + antwort[:20000])
 
 		item = response.meta['item']
-		textteile = response.xpath("//div[@id='JurisdictionPrintArea']")
-		text = textteile.get()
+		ort = item['Num'] + " (" + response.url + ")"
+		bereich = response.xpath("//section[contains(@id,'JurisdictionPrintArea')] | //div[@id='JurisdictionPrintArea']")
+		if not bereich:
+			# Ohne den Bereich gibt es weder Metadaten noch Text. Als gescheitert zaehlen, damit der
+			# Lauf nicht fehlerfrei endet und der Entscheid beim naechsten Lauf erneut versucht wird.
+			self.fehler += 1
+			logger.error("Entscheidbereich nicht gefunden bei " + ort + " (Seitenaufbau geaendert?)")
+			return
+		bereich = bereich[0]
+		# Gespeichert wird im neuen Aufbau nur die Liste mit Angaben und Entscheidtext, nicht die
+		# Bedienelemente der Seite (Ladehinweis, Link "Zurueck zur Uebersicht").
+		inhalt = bereich.xpath(".//dl[contains(@id,'dlJurisdiction')]")
+		text = (inhalt[0] if inhalt else bereich).get()
+
 		item['VGericht'] = PH.NC(
-			textteile.xpath(".//th[.='Gericht/Verwaltung:' or .='Instanz:']/following-sibling::td/text()").get(),
-			error="Gericht nicht gefunden in " + item['Num'] + ": '" + text + "'",
+			self._feld(bereich, 'Gericht:', 'Gericht/Verwaltung:', 'Instanz:'),
+			error="Gericht nicht gefunden bei " + ort,
 		)
 		vkammer = PH.NC(
-			textteile.xpath(".//th[.='Abteilung:']/following-sibling::td/text()").get(),
-			info="Kammer nicht gefunden in " + item['Num'] + ": '" + text + "'",
+			self._feld(bereich, 'Abteilung:'),
+			info="Kammer nicht gefunden bei " + ort,
 		)
 		if len(vkammer) > 3:
 			item['VKammer'] = vkammer
 		else:
 			vkammer = ""
 		item['Rechtsgebiet'] = PH.NC(
-			textteile.xpath(".//th[.='Rechtsgebiet:']/following-sibling::td/text()").get(),
-			info="Rechtsgebiet nicht gefunden in " + item['Num'] + ": '" + text + "'",
+			self._feld(bereich, 'Rechtsgebiet:'),
+			info="Rechtsgebiet nicht gefunden bei " + ort,
 		)
 		item['Normen'] = PH.NC(
-			textteile.xpath(".//th[.='Gesetzesartikel:']/following-sibling::td/text()").get(),
-			info="Normen nicht gefunden in " + item['Num'] + ": '" + text + "'",
+			self._feld(bereich, 'Gesetzesartikel:'),
+			info="Normen nicht gefunden bei " + ort,
 		)
 		item['Weiterzug'] = PH.NC(
-			textteile.xpath(".//th[.='Rechtskraft:']/following-sibling::td/text()").get(),
-			info="Rechtskraft/Weiterzug nicht gefunden in " + item['Num'] + ": '" + text + "'",
+			self._feld(bereich, 'Rechtskraft:'),
+			info="Rechtskraft/Weiterzug nicht gefunden bei " + ort,
 		)
 		item['Signatur'], item['Gericht'], item['Kammer'] = self.detect(item['VGericht'], vkammer, item['Num'])
 		PH.write_html(text, item, self)
