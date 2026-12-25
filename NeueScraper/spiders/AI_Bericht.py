@@ -16,6 +16,9 @@ class AI_Bericht(BasisSpider):
 	name = 'AI_Bericht'
 
 	URL1='https://www.ai.ch/themen/staat-und-recht/veroeffentlichungen/verwaltungs-und-gerichtsentscheide'
+	# URL2 gibt es seit dem Umbau von www.ai.ch (November 2026) nicht mehr (404). Von dort kamen die
+	# Baende "Gerichtsentscheide 2021" bis "2025". Der Aufruf bleibt vorerst stehen: Solange er
+	# scheitert, gilt der Lauf als nicht fehlerfrei und der Konsolidierer loescht diese Baende nicht.
 	URL2='https://www.ai.ch/gerichte/gerichtsentscheide'
 	reJahr=re.compile(r'(?:19|20)\d\d$')
 	
@@ -36,25 +39,33 @@ class AI_Bericht(BasisSpider):
 		logger.info("parse_trefferliste Rohergebnis "+str(len(antwort))+" Zeichen")
 		logger.info("parse_trefferliste Rohergebnis: "+antwort[:30000])
 	
-		berichte=response.xpath("//table[@class='listing nosort']/tbody/tr/td[@class='column-sortable_title']/span/a")
+		# Seit dem Umbau von www.ai.ch (November 2026) ist die Liste keine Tabelle mehr, sondern
+		# <li class="file-listing-item"> mit einem Download-Link (/api/download?url=...) und dem
+		# Titel in <span class="file-listing-item-title">.
+		berichte=response.xpath("//li[contains(@class,'file-listing-item')]/a[@href]")
 		
 		logger.info("Gefunden: {} Dokumente".format(len(berichte)))
+		if len(berichte)==0:
+			# Eine leere Liste gibt es hier nicht: dann hat sich der Seitenaufbau geaendert.
+			self.fehler+=1
+			logger.error("Keine Dokumente auf "+response.url+" gefunden (Seitenaufbau geaendert?)")
 
 		for entscheid in berichte:
 			item={}
 			logger.info("Verarbeite nun: "+entscheid.get())
-			pdfurl=entscheid.xpath("./@href").get()
-			# Hier erfolgt ein Redirect, den bei PDFs Scrapy nicht automatisch nachverfolgt.
-			item['PDFUrls']=[pdfurl[:-len(pdfurl.split("/")[-1])-1]+"/@@download/file/"+pdfurl.split("/")[-2]]
+			# Der Titel ist der erste Textknoten; dahinter steht ein Hinweis fuer Screenreader.
+			titel=(entscheid.xpath("normalize-space(.//span[contains(@class,'file-listing-item-title')]/text()[1])").get() or '').strip()
+			pdatum=self.reJahr.search(titel)
+			if not pdatum:
+				# Auf der Seite stehen auch Einzelentscheide ohne Jahr im Titel (Abschnitt
+				# "Entscheide Geschaeftsbericht 2016"). Uebernommen werden nur die Jahresbaende.
+				logger.info("Ueberspringe '{}': kein Jahresband (Titel endet nicht auf eine Jahreszahl).".format(titel))
+				continue
+			item['PDFUrls']=[response.urljoin(entscheid.xpath("./@href").get())]
 
 			item['VGericht']=self.stufe2
-			item['Num']=entscheid.xpath("./text()").get()
-			pdatum=self.reJahr.search(item['Num'])
-			if pdatum:
-				item['PDatum']=pdatum.group(0)
-			else:
-				logger.warning("Für {} kein Datum gefunden.".format(entscheid.get()))
-				item['PDatum']='2020'
+			item['Num']=titel
+			item['PDatum']=pdatum.group(0)
 			item['Signatur'], item['Gericht'], item['Kammer']=self.detect("","",item['Num'])
 			logger.info("Bislang gefunden: "+json.dumps(item))
 			yield item
